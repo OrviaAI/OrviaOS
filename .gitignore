@@ -1,0 +1,22 @@
+node_modules
+.next
+.turbo
+dist
+.env
+.env.*
+!.env.example
+.env.local
+*.log
+coverage
+.DS_Store
+apps/web/.next
+.vercel
+
+# IDE / OS
+.idea
+*.swp
+Thumbs.db
+
+# Playwright / test artifacts (adjust if you commit fixtures intentionally)
+test-results/
+playwright-report/

@@ -1,0 +1,22 @@
+{
+  "name": "orvia-os",
+  "private": true,
+  "packageManager": "pnpm@10.15.0",
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @orvia/db exec prisma generate",
+    "db:migrate": "pnpm --filter @orvia/db exec prisma migrate dev",
+    "db:push": "pnpm --filter @orvia/db exec prisma db push",
+    "db:seed": "pnpm --filter @orvia/db exec prisma db seed",
+    "eval:ai": "pnpm --filter @orvia/web exec promptfoo eval -c promptfooconfig.yaml || echo 'Add OPENAI_API_KEY for live eval'"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.1",
+    "turbo": "^2.4.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

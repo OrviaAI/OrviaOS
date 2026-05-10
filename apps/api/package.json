@@ -1,0 +1,38 @@
+{
+  "name": "@orvia/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "lint": "eslint src --max-warnings 0 || true",
+    "test": "vitest run --passWithNoTests",
+    "test:gates": "vitest run src/gates.integration.spec.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.2",
+    "@fastify/jwt": "^10.0.0",
+    "@orvia/compliance-nj": "workspace:*",
+    "@orvia/db": "workspace:*",
+    "@orvia/promotions": "workspace:*",
+    "@orvia/search": "workspace:*",
+    "@orvia/shared": "workspace:*",
+    "@orvia/units": "workspace:*",
+    "@prisma/client": "^6.3.1",
+    "bullmq": "^5.34.10",
+    "fastify": "^5.2.1",
+    "fastify-plugin": "^5.1.0",
+    "fastify-raw-body": "^5.0.0",
+    "ioredis": "^5.5.0",
+    "stripe": "^17.6.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

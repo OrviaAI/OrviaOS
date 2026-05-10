@@ -1,0 +1,55 @@
+openapi: 3.1.0
+info:
+  title: OrviaOS API
+  version: 0.1.0
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      responses:
+        "200":
+          description: OK
+  /readyz:
+    get:
+      summary: Readiness (DB ping)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
+  /api/v1/inventory/reserve:
+    post:
+      summary: Atomic inventory reservation (§C.1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenantId, locationId, packageId, quantity]
+              properties:
+                tenantId: { type: string, format: uuid }
+                locationId: { type: string, format: uuid }
+                packageId: { type: string, format: uuid }
+                quantity: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Reserved }
+        "409": { description: Insufficient stock }
+  /api/v1/session/active-tenant:
+    post:
+      summary: Switch active tenant (agency staff §B.5)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, tenantId]
+              properties:
+                userId: { type: string, format: uuid }
+                tenantId: { type: string, format: uuid }
+  /webhooks/stripe:
+    post:
+      summary: Stripe subscription webhooks (raw body + signature)
+  /webhooks/integration/{connector}:
+    post:
+      summary: POS inbound dedupe webhook

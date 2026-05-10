@@ -1,0 +1,670 @@
+// Cannabis Retail OS — core schema (tenant-siloed, RLS enforced in SQL migrations)
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [vector(schema: "public")]
+}
+
+enum Vertical {
+  cannabis
+  cbd
+  kratom
+  wellness
+  mushroom
+}
+
+enum BillingStatus {
+  trialing
+  active
+  past_due
+  canceled
+}
+
+enum TenantRole {
+  owner
+  admin
+  location_manager
+  budtender
+  marketer
+  auditor_readonly
+}
+
+enum InternalRole {
+  support_l1
+  support_l2
+  engineer
+  finance
+  compliance
+}
+
+enum OutboundMessageStatus {
+  pending_send
+  submitted
+  delivered
+  failed
+}
+
+enum IdempotencyScope {
+  stripe_charge
+  twilio_sms
+  loyalty_post
+  campaign_send_batch
+}
+
+model Tenant {
+  id               String        @id @default(uuid()) @db.Uuid
+  slug             String        @unique
+  name             String
+  vertical         Vertical      @default(cannabis)
+  billingStatus    BillingStatus @default(trialing) @map("billing_status")
+  stripeCustomerId String?       @unique @map("stripe_customer_id")
+  stripeSubId      String?       @map("stripe_subscription_id")
+  billingPlanKey   String?       @map("billing_plan_key")
+  billingMetadata  Json?         @map("billing_metadata")
+  /// Tenant-scoped settings (e.g. `customer_csv_column_mapping`).
+  settingsJson     Json?         @map("settings_json")
+  sensitivityHigh  Boolean       @default(false) @map("sensitivity_high")
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  locations              Location[]
+  memberships            TenantMembership[]
+  customers              Customer[]
+  brands                 Brand[]
+  tenantStrains          TenantStrain[]
+  loyaltyAccounts        LoyaltyAccount[]
+  loyaltyLedgerEntries   LoyaltyLedgerEntry[]
+  inventoryPositions     InventoryPosition[]
+  reservations           Reservation[]
+  integrationInbound     IntegrationInboundEvent[]
+  posConnections         PosConnection[]
+  externalProductMaps    ExternalProductMap[]
+  idempotencyKeys        IdempotencyKey[]
+  outboundMessages       OutboundMessage[]
+  auditEvents            AuditEvent[]
+  tenantMonthlyEconomics TenantMonthlyEconomicsSnapshot[]
+  productFamilies        ProductFamily[]
+  tenantSessions         TenantSession[]
+  skus                   Sku[]
+  batches                Batch[]
+  packages               Package[]
+  segmentDefinitions     SegmentDefinition[]
+  campaigns              Campaign[]
+  knowledgeChunks             KnowledgeChunk[]
+  productReviews              ProductReview[]
+  loyaltyTiers                LoyaltyTier[]
+  promoEvaluationSnapshots    PromoEvaluationSnapshot[]
+  integrationDlq              IntegrationDlq[]
+  onboardingProgress          OnboardingProgress?
+  marketingSuppressions       MarketingSuppression[]
+
+  @@map("tenants")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  passwordHash String?   @map("password_hash")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  memberships    TenantMembership[]
+  tenantSessions TenantSession[]
+
+  @@map("users")
+}
+
+/// Agency model: one user, many tenants via memberships
+model TenantMembership {
+  id         String     @id @default(uuid()) @db.Uuid
+  tenantId   String     @map("tenant_id") @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  role       TenantRole
+  locationId String?    @map("location_id") @db.Uuid
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  location Location? @relation(fields: [locationId], references: [id])
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("tenant_memberships")
+}
+
+/// Active tenant for multi-tenant staff (§B.5)
+model TenantSession {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  activeTenantId   String   @map("active_tenant_id") @db.Uuid
+  switchedAt       DateTime @default(now()) @map("switched_at") @db.Timestamptz(6)
+  tenantSwitchTraceId String? @map("tenant_switch_trace_id") @db.Uuid
+
+  user           User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeTenant   Tenant @relation(fields: [activeTenantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId])
+  @@map("tenant_sessions")
+}
+
+model Location {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  name             String
+  timezone         String   @default("America/New_York")
+  municipalityCode String?  @map("municipality_code")
+  licenseNumber    String?  @map("license_number")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant             Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  inventoryPositions InventoryPosition[]
+  reservations       Reservation[]
+  memberships        TenantMembership[]
+
+  @@index([tenantId])
+  @@map("locations")
+}
+
+model Customer {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  phoneCiphertext    Bytes?    @map("phone_ciphertext")
+  phoneLookupHmac    Bytes?    @map("phone_lookup_hmac")
+  emailCiphertext    Bytes?    @map("email_ciphertext")
+  emailLookupHmac    Bytes?    @map("email_lookup_hmac")
+  preferencesJson    Json?   @map("preferences_json")
+  embedding          Unsupported("vector(1536)")? @map("embedding")
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  loyaltyAccounts      LoyaltyAccount[]
+  loyaltyLedgerEntries LoyaltyLedgerEntry[]
+  reservations         Reservation[]
+  productReviews       ProductReview[]
+
+  @@index([tenantId, phoneLookupHmac])
+  @@index([tenantId, emailLookupHmac])
+  @@map("customers")
+}
+
+model LoyaltyAccount {
+  id             String @id @default(uuid()) @db.Uuid
+  tenantId       String @map("tenant_id") @db.Uuid
+  customerId     String @map("customer_id") @db.Uuid
+  balancePoints  Int    @default(0) @map("balance_points")
+  rowVersion     Int    @default(1) @map("row_version")
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, customerId])
+  @@map("loyalty_accounts")
+}
+
+model LoyaltyLedgerEntry {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  customerId       String   @map("customer_id") @db.Uuid
+  deltaPoints      Int      @map("delta_points")
+  reasonCode       String   @map("reason_code")
+  correlationId    String?  @map("correlation_id")
+  sourceSystem     String   @map("source_system")
+  externalReference String? @map("external_reference")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, sourceSystem, externalReference])
+  @@index([tenantId, customerId])
+  @@map("loyalty_ledger_entries")
+}
+
+model TenantStrain {
+  id        String @id @default(uuid()) @db.Uuid
+  tenantId  String @map("tenant_id") @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  skus   Sku[]
+
+  @@index([tenantId])
+  @@map("tenant_strains")
+}
+
+model Brand {
+  id        String @id @default(uuid()) @db.Uuid
+  tenantId  String @map("tenant_id") @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  productFamilies ProductFamily[]
+
+  @@index([tenantId])
+  @@map("brands")
+}
+
+model ProductFamily {
+  id        String @id @default(uuid()) @db.Uuid
+  tenantId  String @map("tenant_id") @db.Uuid
+  brandId   String @map("brand_id") @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  brand  Brand  @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  skus   Sku[]
+
+  @@index([tenantId, brandId])
+  @@map("product_families")
+}
+
+model Sku {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  productFamilyId     String   @map("product_family_id") @db.Uuid
+  tenantStrainId      String?  @map("tenant_strain_id") @db.Uuid
+  title               String
+  pricingDefaultCents BigInt   @map("pricing_default_cents")
+  category            String?
+  embeddingDirty      Boolean  @default(false) @map("embedding_dirty")
+  searchIndexDirty    Boolean  @default(true) @map("search_index_dirty")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  productFamily  ProductFamily  @relation(fields: [productFamilyId], references: [id], onDelete: Cascade)
+  tenantStrain   TenantStrain?  @relation(fields: [tenantStrainId], references: [id])
+  batches                  Batch[]
+  externalProductMappings  ExternalProductMap[]
+  productReviews           ProductReview[]
+
+  @@index([tenantId, productFamilyId])
+  @@map("skus")
+}
+
+model Batch {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  skuId             String    @map("sku_id") @db.Uuid
+  coaDocumentKey    String?   @map("coa_document_key")
+  coaProviderRef    String?   @map("coa_provider_ref")
+  coaLabResultsJson Json?     @map("coa_lab_results_json")
+  coaVerifiedAt     DateTime? @map("coa_verified_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sku      Sku       @relation(fields: [skuId], references: [id], onDelete: Cascade)
+  packages Package[]
+
+  @@index([tenantId, skuId])
+  @@map("batches")
+}
+
+model Package {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  batchId     String   @map("batch_id") @db.Uuid
+  externalIds Json     @default("{}") @map("external_ids")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  batch             Batch               @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  inventoryPositions InventoryPosition[]
+
+  @@index([tenantId, batchId])
+  @@map("packages")
+}
+
+model InventoryPosition {
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  locationId             String   @map("location_id") @db.Uuid
+  packageId              String   @map("package_id") @db.Uuid
+  quantityOnHandPos      Int      @default(0) @map("quantity_on_hand_pos")
+  quantityReserved       Int      @default(0) @map("quantity_reserved")
+  quantityPendingSale    Int      @default(0) @map("quantity_pending_sale")
+  posSnapshotAt          DateTime @default(now()) @map("pos_snapshot_at") @db.Timestamptz(6)
+  rowVersion             Int      @default(1) @map("row_version")
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  location Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  package  Package  @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, locationId, packageId])
+  @@map("inventory_positions")
+}
+
+model Reservation {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  locationId          String    @map("location_id") @db.Uuid
+  customerId          String?   @map("customer_id") @db.Uuid
+  status              String
+  holdUntil           DateTime  @map("hold_until") @db.Timestamptz(6)
+  pickupQueuePosition Int?      @map("pickup_queue_position")
+  conflictReason      String?     @map("conflict_reason")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  location Location  @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id])
+  lines    ReservationLine[]
+
+  @@index([tenantId, locationId])
+  @@index([tenantId, status, holdUntil])
+  @@map("reservations")
+}
+
+model ReservationLine {
+  id            String @id @default(uuid()) @db.Uuid
+  reservationId String @map("reservation_id") @db.Uuid
+  packageId     String @map("package_id") @db.Uuid
+  quantity      Int
+
+  reservation Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  @@map("reservation_lines")
+}
+
+model IntegrationInboundEvent {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  connector        String
+  externalEventId  String    @map("external_event_id")
+  payloadHash      String    @map("payload_hash")
+  processedAt      DateTime? @map("processed_at") @db.Timestamptz(6)
+  outcome          String
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, connector, externalEventId])
+  @@map("integration_inbound_events")
+}
+
+model PosConnection {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  connector           String    @default("dutchie_plus")
+  authJson            Json      @map("auth_json")
+  lastSyncAt          DateTime? @map("last_sync_at") @db.Timestamptz(6)
+  lastErrorAt         DateTime? @map("last_error_at") @db.Timestamptz(6)
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  healthJson          Json?     @map("health_json")
+  status              String    @default("active")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  maps   ExternalProductMap[]
+
+  @@index([tenantId])
+  @@map("pos_connections")
+}
+
+model ExternalProductMap {
+  id               String @id @default(uuid()) @db.Uuid
+  tenantId         String @map("tenant_id") @db.Uuid
+  posConnectionId  String @map("pos_connection_id") @db.Uuid
+  externalItemKey  String @map("external_item_key")
+  skuId            String @map("sku_id") @db.Uuid
+
+  tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  connection PosConnection @relation(fields: [posConnectionId], references: [id], onDelete: Cascade)
+  sku        Sku           @relation(fields: [skuId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, posConnectionId, externalItemKey])
+  @@map("external_product_maps")
+}
+
+model IdempotencyKey {
+  id              String            @id @default(uuid()) @db.Uuid
+  tenantId        String            @map("tenant_id") @db.Uuid
+  scope           IdempotencyScope
+  idempotencyKey  String            @map("idempotency_key")
+  requestHash     String            @map("request_hash")
+  responseJson    Json?             @map("response_json")
+  httpStatus      Int?              @map("http_status")
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt       DateTime          @map("expires_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, scope, idempotencyKey])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+model OutboundMessage {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  tenantId           String                 @map("tenant_id") @db.Uuid
+  status             OutboundMessageStatus
+  toE164             String                 @map("to_e164")
+  bodyHash           String                 @map("body_hash")
+  /// AES-GCM envelope (base64) of SMS body for worker dispatch — requires ORVIA_DATA_DEK_BASE64.
+  bodyEnvelope       String?                @map("body_envelope")
+  idempotencyKey     String                 @unique @map("idempotency_key")
+  twilioMessageSid   String?                @unique @map("twilio_message_sid")
+  twilioAccountSid   String?                @map("twilio_account_sid")
+  priceUsdMicros     BigInt?                @map("price_usd_micros")
+  errorCode          String?                @map("error_code")
+  errorDetail        String?                @map("error_detail")
+  submittedAt        DateTime?              @map("submitted_at") @db.Timestamptz(6)
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status, createdAt])
+  @@map("outbound_messages")
+}
+
+model ScheduledJobClaim {
+  id          String   @id @default(uuid()) @db.Uuid
+  jobKey      String   @map("job_key")
+  periodStart DateTime @map("period_start") @db.Timestamptz(6)
+  workerId    String   @map("worker_id")
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  @@unique([jobKey, periodStart])
+  @@map("scheduled_job_claims")
+}
+
+model AuditEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String?  @map("tenant_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String
+  payload     Json
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@map("audit_events")
+}
+
+model InternalElevationRequest {
+  id                 String    @id @default(uuid()) @db.Uuid
+  requesterUserId    String    @map("requester_user_id") @db.Uuid
+  roleSnapshot       String    @map("role_snapshot")
+  approvedByUserId   String?   @map("approved_by_user_id") @db.Uuid
+  expiresAt          DateTime  @map("expires_at") @db.Timestamptz(6)
+  reasonTicketId     String    @map("reason_ticket_id")
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("internal_elevation_requests")
+}
+
+model TenantMonthlyEconomicsSnapshot {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  periodStart         DateTime @map("period_start") @db.Timestamptz(6)
+  aiUsdMicros         BigInt   @default(0) @map("ai_usd_micros")
+  smsUsdMicros        BigInt   @default(0) @map("sms_usd_micros")
+  storageUsdMicros    BigInt   @default(0) @map("storage_usd_micros")
+  computeUsdMicros    BigInt   @default(0) @map("compute_usd_micros")
+  stripeNetUsdMicros  BigInt   @default(0) @map("stripe_net_usd_micros")
+  methodVersion       String   @default("v1") @map("method_version")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, periodStart])
+  @@map("tenant_monthly_economics_snapshots")
+}
+
+model MarketingConsent {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  channel    String
+  optedIn    Boolean  @map("opted_in")
+  capturedAt DateTime @default(now()) @map("captured_at") @db.Timestamptz(6)
+
+  @@index([tenantId, customerId])
+  @@map("marketing_consents")
+}
+
+/// Global address suppression for SMS/email (TCPA / bounce).
+model MarketingSuppression {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  channel            String
+  addressNormalized  String   @map("address_normalized")
+  reason             String
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, channel, addressNormalized])
+  @@index([tenantId])
+  @@map("marketing_suppressions")
+}
+
+model SegmentDefinition {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  dslJson   Json     @map("dsl_json")
+  version   Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaigns Campaign[]
+
+  @@unique([tenantId, name, version])
+  @@index([tenantId])
+  @@map("segment_definitions")
+}
+
+model Campaign {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  segmentId      String?  @map("segment_id") @db.Uuid
+  name           String
+  channel        String
+  templateBody   String?  @map("template_body")
+  status         String   @default("draft")
+  quietHoursJson Json?    @map("quiet_hours_json")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  segment SegmentDefinition? @relation(fields: [segmentId], references: [id])
+
+  @@index([tenantId])
+  @@map("campaigns")
+}
+
+model KnowledgeChunk {
+  id        String                       @id @default(uuid()) @db.Uuid
+  tenantId  String                       @map("tenant_id") @db.Uuid
+  source    String
+  sourceId  String?                      @map("source_id") @db.Uuid
+  title     String?
+  body      String
+  embedding Unsupported("vector(1536)")? @map("embedding")
+  createdAt DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("knowledge_chunks")
+}
+
+model ProductReview {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  skuId            String   @map("sku_id") @db.Uuid
+  customerId       String?  @map("customer_id") @db.Uuid
+  rating           Int
+  body             String?
+  photoUrl         String?  @map("photo_url")
+  moderationStatus String   @default("pending") @map("moderation_status")
+  verifiedPurchase Boolean  @default(false) @map("verified_purchase")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sku      Sku      @relation(fields: [skuId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id])
+
+  @@index([tenantId, skuId])
+  @@map("product_reviews")
+}
+
+model LoyaltyTier {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  minPoints Int      @map("min_points")
+  perksJson Json?    @map("perks_json")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("loyalty_tiers")
+}
+
+model PromoEvaluationSnapshot {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  cartKey    String   @map("cart_key")
+  celAstJson Json     @map("cel_ast_json")
+  resultJson Json     @map("result_json")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, cartKey])
+  @@index([tenantId])
+  @@map("promo_evaluation_snapshots")
+}
+
+model IntegrationDlq {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  connector   String
+  payloadJson Json     @map("payload_json")
+  errorDetail String   @map("error_detail")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@map("integration_dlq")
+}
+
+model OnboardingProgress {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @unique @map("tenant_id") @db.Uuid
+  stepsJson  Json     @map("steps_json")
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("onboarding_progress")
+}

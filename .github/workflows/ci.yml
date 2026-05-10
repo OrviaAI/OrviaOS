@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: orvia_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/orvia_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @orvia/db exec prisma validate
+      - run: pnpm --filter @orvia/db exec prisma migrate deploy
+      - run: pnpm turbo build
+      - run: pnpm turbo test
+      - name: RLS integration (Testcontainers)
+        run: pnpm --filter @orvia/db run test:integration
+      - name: Playwright smoke (Next.js production server)
+        run: |
+          pnpm --filter @orvia/web exec playwright install chromium --with-deps
+          pnpm --filter @orvia/web build
+          (pnpm --filter @orvia/web exec next start -p 3055 &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3055 >/dev/null && break || sleep 2; done
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3055 pnpm --filter @orvia/web exec playwright test
+      - name: k6 catalog load script (optional)
+        run: command -v k6 >/dev/null 2>&1 && k6 run loadtests/catalog.js || echo "k6 not installed; skipping"

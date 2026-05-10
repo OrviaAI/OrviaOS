@@ -1,0 +1,21 @@
+{
+  "name": "@orvia/promotions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "cel-js": "^0.8.2",
+    "luxon": "^3.5.0"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.6.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
