@@ -13,7 +13,7 @@
     "@orvia/db": "workspace:*",
     "@orvia/search": "workspace:*",
     "@orvia/shared": "workspace:*",
-    "bullmq": "^5.34.10",
+    "bullmq": "^5.76.7",
     "ioredis": "^5.5.0"
   },
   "devDependencies": {
